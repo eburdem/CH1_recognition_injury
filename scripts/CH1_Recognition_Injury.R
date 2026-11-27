@@ -956,6 +956,102 @@ p_est <- ggplot(est_tab, aes(x = factor(hypothesis, levels = c("H3", "H2", "H1")
 p_est
 ggsave("output/figures/fig4_estimates_vs_sesoi.png", p_est, width = 7.5, height = 3.2, dpi = 300)
 
+#' ---------------------------
+#' 14c_cross_level_controls
+#' ---------------------------
+
+#' ---- Models ----
+
+#' H2: the credential slope also depends on one control at a time, then on all three
+m_h2_x_tert <- update(m_h2_ctrl, . ~ . + credential_w:tertiary_c)
+m_h2_x_gini <- update(m_h2_ctrl, . ~ . + credential_w:gini_c)
+m_h2_x_gdp  <- update(m_h2_ctrl, . ~ . + credential_w:gdp_c)
+m_h2_x_all  <- update(m_h2_ctrl, . ~ . + credential_w:(tertiary_c + gini_c + gdp_c))
+
+#' H3: the credential slope and the credential x belief slope both depend on the three controls
+#' (belief_w x control is the matching lower-order term)
+m_h3_x_all <- update(m_h3_ctrl, . ~ . + credential_w:(tertiary_c + gini_c + gdp_c) +
+                       belief_w:(tertiary_c + gini_c + gdp_c) +
+                       credential_w:belief_w:(tertiary_c + gini_c + gdp_c))
+
+#' H1: the credential slope depends on all four country variables
+m_h1_x_all <- update(m_h1_ctrl, . ~ . + credential_w:(stratification_c + tertiary_c + gini_c + gdp_c))
+
+#' ---- Results table: same contrasts and verdicts as part 14b ----
+
+specs <- list(
+  list("H1", "main", m_h1_ctrl, "credential_w:belief_w", w_h1),
+  list("H1", "+ credential x all four country variables", m_h1_x_all, "credential_w:belief_w", w_h1),
+  list("H2", "main", m_h2_ctrl, "credential_w:stratification_c", w_h2),
+  list("H2", "+ credential x tertiary", m_h2_x_tert, "credential_w:stratification_c", w_h2),
+  list("H2", "+ credential x gini", m_h2_x_gini, "credential_w:stratification_c", w_h2),
+  list("H2", "+ credential x gdp", m_h2_x_gdp,  "credential_w:stratification_c", w_h2),
+  list("H2", "+ credential x tertiary, gini, gdp", m_h2_x_all,  "credential_w:stratification_c", w_h2),
+  list("H3", "main", m_h3_ctrl, "credential_w:belief_w:stratification_c", w_h3),
+  list("H3", "+ slopes x tertiary, gini, gdp", m_h3_x_all, "credential_w:belief_w:stratification_c", w_h3))
+
+cx <- bind_rows(lapply(specs, function(sp) {
+  r <- est_row(sp[[3]], sp[[4]], sp[[1]], sp[[5]], sp[[2]])    # est_row(m, term, label, width, what); `what` = specification
+  r$n        <- nobs(sp[[3]])
+  r$singular <- isSingular(sp[[3]])
+  r
+})) %>%
+  mutate(verdict = case_when(
+    lo90 > sesoi ~ "larger than SESOI",
+    hi90 < -sesoi ~ "more negative than -SESOI",
+    lo90 > -sesoi & hi90 < sesoi ~ "equivalent to zero (inside +-SESOI)",
+    lo95 > 0 | hi95 < 0 ~ "not zero, size uncertain",
+    TRUE ~ "inconclusive (interval includes zero and SESOI)"))
+
+cx_print <- cx %>%
+  transmute(hypothesis, specification = contrast,
+            per_unit    = sprintf("%+.3f [%+.3f, %+.3f]", est_per_unit, lo95_per_unit, hi95_per_unit),
+            contrast_95 = sprintf("%+.3f [%+.3f, %+.3f]", contrast_est, lo95, hi95),
+            df = round(df, 1), singular, verdict)
+as.data.frame(cx_print)
+write.csv(cx, "output/tables/cross_level_controls.csv", row.names = FALSE)
+
+#' ---- What do the country variables do to the credential gap? (all-three model for H2) ----
+#' Units: tertiary_c in enrolment points, gini_c in Gini points, gdp_c in log GDP.
+cf <- summary(m_h2_x_all)$coefficients
+round(cf[grep("^credential_w:", rownames(cf)), c("Estimate", "Std. Error", "df", "Pr(>|t|)")], 3)
+
+#' ---- How much of the country differences in the credential gap do they explain? ----
+slope_var <- function(m) {
+  vc <- as.data.frame(VarCorr(m))
+  vc$vcov[vc$grp == "country" & vc$var1 == "credential_w" & is.na(vc$var2)]
+}
+m_h2_base <- update(m_h2_ctrl, . ~ . - credential_w:stratification_c - stratification_c)
+
+slope_tab <- data.frame(
+  model     = c("no stratification", "+ stratification (H2 main)", "+ stratification and credential x tertiary, gini, gdp"),
+  slope_var = c(slope_var(m_h2_base), slope_var(m_h2_ctrl), slope_var(m_h2_x_all)))
+slope_tab$slope_sd <- round(sqrt(slope_tab$slope_var), 3)
+slope_tab$share_explained_pct  <- round(100 * (1 - slope_tab$slope_var / slope_tab$slope_var[1]), 1)
+slope_tab$slope_var <- round(slope_tab$slope_var, 4)
+slope_tab
+write.csv(slope_tab, "output/tables/credential_slope_variance_explained.csv", row.names = FALSE)
+
+#' ---- Figure 5: the contrasts under each specification, with the SESOI band ----
+cx$spec_lab <- factor(paste0(cx$hypothesis, ": ", cx$contrast),
+                      levels = rev(paste0(cx$hypothesis, ": ", cx$contrast)))
+p_cx <- ggplot(cx, aes(x = contrast_est, y = spec_lab)) +
+  annotate("rect", xmin = -sesoi, xmax = sesoi, ymin = -Inf, ymax = Inf, alpha = 0.12) +
+  geom_vline(xintercept = 0, linetype = "dashed") +
+  geom_linerange(aes(xmin = lo95, xmax = hi95)) +
+  geom_linerange(aes(xmin = lo90, xmax = hi90), linewidth = 1.6) +
+  geom_point(size = 2.5) +
+  labs(x = "Change in the credential gap (SSS points)", y = NULL,
+       caption = paste0("Thin line: 95% CI. Thick line: 90% CI. Shaded band: +-", sesoi,
+                        " (smallest effect of interest). Contrasts as in Figure 4.")) +
+  theme_minimal()
+p_cx
+ggsave("output/figures/fig5_cross_level_controls.png", p_cx, width = 8.5, height = 4.5, dpi = 300)
+
+
+
+
+
 
 #' ------------------------------
 #' 15_stepwise_regression_table
