@@ -466,64 +466,103 @@ analysis %>%
 #' ------------
 #' 08_centering
 #' ------------
+#' Three-part decomposition of the individual-level variables (credential, belief, ISEI) for respondents
+#' nested in country-years (country:wave) nested in countries:
+#'   _w  respondent minus the mean of their country-year (within the country-year)
+#'   _t  country-year mean minus the country's mean of its country-year means (change over time;
+#'       0 in the single-wave countries)
+#'   _b  mean of the country's country-year means, centered on the mean across countries (between countries)
+#' Raw = _w + _t + _b + a constant. Country controls and stratification stay country-level (step 2).
 
+#' 1. Country-year means, then each country's mean of its country-year means
+d3 <- d3 %>%
+  group_by(country, wave) %>%
+  mutate(cred_cy = mean(credential),
+         bel_cy  = mean(ind_belief),
+         isei_cy = mean(isei)) %>%
+  ungroup()
 
-#' 1. Country means (one value per country)
+cy <- d3 %>%
+  distinct(country, wave, cred_cy, bel_cy, isei_cy) %>%
+  group_by(country) %>%
+  mutate(cred_cm = mean(cred_cy),
+         bel_cm  = mean(bel_cy),
+         isei_cm = mean(isei_cy),
+         n_waves = n()) %>%
+  ungroup()
+
+n_before <- nrow(d3)
+d3 <- d3 %>% left_join(select(cy, country, wave, cred_cm, bel_cm, isei_cm, n_waves), by = c("country", "wave"))
+stopifnot(nrow(d3) == n_before)
+
+#' 2. Country-level controls (one value per country, built as before)
 d3 <- d3 %>%
   group_by(country) %>%
-  mutate(cred_cmean = mean(credential),
-         bel_cmean  = mean(ind_belief),
-         isei_cmean = mean(isei),
-         gini_cm    = mean(gini, na.rm = TRUE),
-         gdp_cm     = mean(log(gdp_pc), na.rm = TRUE),
-         tert_cm    = mean(tertiary, na.rm = TRUE)) %>%
+  mutate(gini_cm = mean(gini, na.rm = TRUE),
+         gdp_cm  = mean(log(gdp_pc), na.rm = TRUE),
+         tert_cm = mean(tertiary, na.rm = TRUE)) %>%
   ungroup()
 
 #' One row per country, used to center on the mean of the country values
 cm <- d3 %>%
-  distinct(country, cred_cmean, bel_cmean, isei_cmean, gini_cm, gdp_cm, tert_cm, stratification)
+  distinct(country, cred_cm, bel_cm, isei_cm, gini_cm, gdp_cm, tert_cm, stratification)
 stopifnot(nrow(cm) == n_distinct(d3$country))     # fails if a "country-level" value varies within a country
 
-#' 2. Within parts (version WITHIN) and between parts (both versions)
+#' 3. Within, time and between parts
 d3 <- d3 %>%
-  mutate(credential_w = credential - cred_cmean,
-         belief_w     = ind_belief - bel_cmean,
-         isei_w       = isei - isei_cmean,
-         credential_b = cred_cmean - mean(cm$cred_cmean),
-         belief_b     = bel_cmean  - mean(cm$bel_cmean),
-         isei_b       = isei_cmean - mean(cm$isei_cmean))
+  mutate(credential_w = credential - cred_cy,
+         belief_w = ind_belief - bel_cy,
+         isei_w = isei - isei_cy,
+         credential_t = cred_cy - cred_cm,
+         belief_t = bel_cy - bel_cm,
+         isei_t = isei_cy - isei_cm,
+         credential_b = cred_cm - mean(cm$cred_cm),
+         belief_b = bel_cm - mean(cm$bel_cm),
+         isei_b = isei_cm - mean(cm$isei_cm))
 
-#' 3. Other centered variables
+#' 4. Other centered variables
 d3 <- d3 %>%
   mutate(stratification_c = stratification - mean(cm$stratification),
-         gini_c           = gini_cm - mean(cm$gini_cm),
-         gdp_c            = gdp_cm  - mean(cm$gdp_cm),
-         tertiary_c       = tert_cm - mean(cm$tert_cm),
-         age10            = (age - 50) / 10,
-         age10_sq         = age10^2)
-
-#' 4. Version B: within country-wave centering (robustness)
-d3 <- d3 %>%
-  group_by(country, wave) %>%
-  mutate(credential_w_cw = credential - mean(credential),
-         belief_w_cw     = ind_belief - mean(ind_belief)) %>%
-  ungroup()
+         gini_c = gini_cm - mean(cm$gini_cm),
+         gdp_c = gdp_cm - mean(cm$gdp_cm),
+         tertiary_c = tert_cm - mean(cm$tert_cm),
+         age10 = (age - 50) / 10,
+         age10_sq = age10^2)
 
 #' 5. Checks
-stopifnot(max(abs(tapply(d3$credential_w, d3$country, mean))) < 1e-10)   # within parts average 0 in each country
-stopifnot(max(abs(tapply(d3$belief_w,     d3$country, mean))) < 1e-10)
-stopifnot(max(abs(tapply(d3$isei_w,       d3$country, mean))) < 1e-10)
+cyid <- interaction(d3$country, d3$wave, drop = TRUE)
+stopifnot(max(abs(tapply(d3$credential_w, cyid, mean))) < 1e-10)   # within parts average 0 in each country-year
+stopifnot(max(abs(tapply(d3$belief_w, cyid, mean))) < 1e-10)
+stopifnot(max(abs(tapply(d3$isei_w, cyid, mean))) < 1e-10)
 stopifnot(all(tapply(d3$credential_b, d3$country, function(x) length(unique(x))) == 1))   # between part constant in a country
-stopifnot(!anyNA(d3[c("credential_w", "belief_w", "isei_w", "credential_b", "belief_b", "isei_b",
+
+#' time parts average 0 across a country's country-years (and are 0 in single-wave countries)
+tt <- d3 %>%
+  distinct(country, wave, credential_t, belief_t, isei_t) %>%
+  group_by(country) %>%
+  summarise(across(c(credential_t, belief_t, isei_t), ~ abs(mean(.x))))
+stopifnot(all(tt[, -1] < 1e-10))
+
+#' raw = within + time + between + constant
+stopifnot(max(abs(d3$credential - (d3$credential_w + d3$credential_t + d3$credential_b + mean(cm$cred_cm)))) < 1e-10)
+stopifnot(max(abs(d3$ind_belief - (d3$belief_w + d3$belief_t + d3$belief_b + mean(cm$bel_cm)))) < 1e-10)
+stopifnot(max(abs(d3$isei - (d3$isei_w + d3$isei_t + d3$isei_b + mean(cm$isei_cm)))) < 1e-10)
+
+stopifnot(!anyNA(d3[c("credential_w", "belief_w", "isei_w", "credential_t", "belief_t", "isei_t",
+                      "credential_b", "belief_b", "isei_b",
                       "stratification_c", "gini_c", "gdp_c", "tertiary_c", "age10", "age10_sq")]))
 
-cor(d3[c("credential", "credential_w", "credential_b")])    # raw is the sum of the within and between parts
-cor(d3[c("ind_belief", "belief_w", "belief_b")])
-d3 %>% group_by(country) %>%
-  summarise(sd_diff = sd(credential_w - credential_w_cw)) %>% print(n = 30)
+#' 6. How much change over time is there? (countries with one and two waves; spread of the time parts)
+cy %>% distinct(country, n_waves) %>% count(n_waves)
+d3 %>% filter(n_waves == 2) %>%
+  distinct(country, wave, credential_t, belief_t, isei_t) %>%
+  summarise(across(c(credential_t, belief_t, isei_t), ~ round(sd(.x), 3)))
+cor(d3[c("credential", "credential_w", "credential_t", "credential_b")])
+cor(d3[c("ind_belief", "belief_w", "belief_t", "belief_b")])
 
-# WITHIN version (current): credential_w * belief_w + credential_b + belief_b
-# RAW version (Anthony):    credential   * ind_belief + credential_b + belief_b
+# WITHIN version (main): credential_w * belief_w + credential_t + credential_b + belief_t + belief_b
+# RAW version (Anthony): credential   * ind_belief + credential_t + credential_b + belief_t + belief_b
+# Random part of every model: (1 + slopes | country) + (1 | country:wave)
 
 saveRDS(d3, "data/processed/d3_models.rds")
 
@@ -554,26 +593,25 @@ anova(m0, m0b)     # does the country-wave level improve the fit?
 #' 10_baseline_model
 #' -----------------
 
-#' WITHIN version (main): credential_w + credential_b
+#' WITHIN version (main): credential_w + credential_t + credential_b
 #' m1: credential only (within and between), wave as fixed effect
-m1 <- lmer(sss ~ credential_w + credential_b + factor(wave) +
-             (1 + credential_w | country), data = d3)
+m1 <- lmer(sss ~ credential_w + credential_t + credential_b + factor(wave) +
+             (1 + credential_w | country) + (1 | country:wave), data = d3)
 summary(m1)
 
-
-#' m2: m1 + individual controls (ISEI within and between, age in decades, gender, income)
-m2 <- lmer(sss ~ credential_w + credential_b + factor(wave) +
-             income + isei_w + isei_b + age10 + age10_sq + gender +
-             (1 + credential_w | country), data = d3)
+#' m2: m1 + individual controls (ISEI within, time and between, age in decades, gender, income)
+m2 <- lmer(sss ~ credential_w + credential_t + credential_b + factor(wave) +
+             income + isei_w + isei_t + isei_b + age10 + age10_sq + gender +
+             (1 + credential_w | country) + (1 | country:wave), data = d3)
 summary(m2)
 
 #' RAW version: same models with credential uncentered
-m1_raw <- lmer(sss ~ credential + credential_b + factor(wave) +
-                 (1 + credential | country), data = d3)
+m1_raw <- lmer(sss ~ credential + credential_t + credential_b + factor(wave) +
+                 (1 + credential | country) + (1 | country:wave), data = d3)
 
-m2_raw <- lmer(sss ~ credential + credential_b + factor(wave) +
-                 income + isei_w + isei_b + age10 + age10_sq + gender +
-                 (1 + credential | country), data = d3)
+m2_raw <- lmer(sss ~ credential + credential_t + credential_b + factor(wave) +
+                 income + isei_w + isei_t + isei_b + age10 + age10_sq + gender +
+                 (1 + credential | country) + (1 | country:wave), data = d3)
 
 #' Compare the credential slope in the two versions (should be almost the same)
 summary(m2)$coefficients["credential_w", ]
@@ -582,44 +620,42 @@ summary(m2_raw)$coefficients["credential", ]
 isSingular(m1)
 isSingular(m2)     # FALSE means the random slope is estimated properly
 
-
 #' ---------------
 #' 11_interactions
 #' ---------------
-#' Models WITHOUT country controls 
+#' Models WITHOUT country controls (random part: slopes by country + a country-year intercept)
 
 #' WITHIN version (main)
 #' H1: credential x individual belief
-m_h1 <- lmer(sss ~ credential_w * belief_w + credential_b + belief_b +
-               factor(wave) + income + isei_w + isei_b + age10 + age10_sq + gender +
-               (1 + credential_w | country), data = d3)
+m_h1 <- lmer(sss ~ credential_w * belief_w + credential_t + credential_b + belief_t + belief_b +
+               factor(wave) + income + isei_w + isei_t + isei_b + age10 + age10_sq + gender +
+               (1 + credential_w | country) + (1 | country:wave), data = d3)
 summary(m_h1)
 
 #' H2: credential x stratification
-m_h2 <- lmer(sss ~ credential_w * stratification_c + credential_b +
-               factor(wave) + income + isei_w + isei_b + age10 + age10_sq + gender +
-               (1 + credential_w | country), data = d3)
+m_h2 <- lmer(sss ~ credential_w * stratification_c + credential_t + credential_b +
+               factor(wave) + income + isei_w + isei_t + isei_b + age10 + age10_sq + gender +
+               (1 + credential_w | country) + (1 | country:wave), data = d3)
 summary(m_h2)
 
 #' H3: three-way interaction
-m_h3 <- lmer(sss ~ credential_w * belief_w * stratification_c + credential_b + belief_b +
-               factor(wave) + income + isei_w + isei_b + age10 + age10_sq + gender +
-               (1 + credential_w | country), data = d3)
+m_h3 <- lmer(sss ~ credential_w * belief_w * stratification_c + credential_t + credential_b + belief_t + belief_b +
+               factor(wave) + income + isei_w + isei_t + isei_b + age10 + age10_sq + gender +
+               (1 + credential_w | country) + (1 | country:wave), data = d3)
 summary(m_h3)
 
 #' RAW version (credential and belief not centered), same models
-m_h1_raw <- lmer(sss ~ credential * ind_belief + credential_b + belief_b +
-                   factor(wave) + income + isei_w + isei_b + age10 + age10_sq + gender +
-                   (1 + credential | country), data = d3)
+m_h1_raw <- lmer(sss ~ credential * ind_belief + credential_t + credential_b + belief_t + belief_b +
+                   factor(wave) + income + isei_w + isei_t + isei_b + age10 + age10_sq + gender +
+                   (1 + credential | country) + (1 | country:wave), data = d3)
 
-m_h2_raw <- lmer(sss ~ credential * stratification_c + credential_b +
-                   factor(wave) + income + isei_w + isei_b + age10 + age10_sq + gender +
-                   (1 + credential | country), data = d3)
+m_h2_raw <- lmer(sss ~ credential * stratification_c + credential_t + credential_b +
+                   factor(wave) + income + isei_w + isei_t + isei_b + age10 + age10_sq + gender +
+                   (1 + credential | country) + (1 | country:wave), data = d3)
 
-m_h3_raw <- lmer(sss ~ credential * ind_belief * stratification_c + credential_b + belief_b +
-                   factor(wave) + income + isei_w + isei_b + age10 + age10_sq + gender +
-                   (1 + credential | country), data = d3)
-
+m_h3_raw <- lmer(sss ~ credential * ind_belief * stratification_c + credential_t + credential_b + belief_t + belief_b +
+                   factor(wave) + income + isei_w + isei_t + isei_b + age10 + age10_sq + gender +
+                   (1 + credential | country) + (1 | country:wave), data = d3)
 
 #' The three key interaction rows (estimate, SE, df, t, p), both versions
 main_rows <- rbind(
@@ -632,7 +668,9 @@ main_rows <- rbind(
 main_rows
 write.csv(main_rows, "output/tables/main_interactions.csv")
 
-isSingular(m_h1); isSingular(m_h2); isSingular(m_h3)
+isSingular(m_h1)
+isSingular(m_h2)
+isSingular(m_h3)
 
 #' -------------------
 #' 12_country_controls
@@ -643,49 +681,50 @@ isSingular(m_h1); isSingular(m_h2); isSingular(m_h3)
 stopifnot(!anyNA(d3[c("gini_c", "gdp_c", "tertiary_c")]))
 
 #' WITHIN version (main)
-m_h1_ctrl <- lmer(sss ~ credential_w * belief_w + credential_b + belief_b +
+m_h1_ctrl <- lmer(sss ~ credential_w * belief_w + credential_t + credential_b + belief_t + belief_b +
                     gini_c + gdp_c + tertiary_c +
-                    factor(wave) + income + isei_w + isei_b + age10 + age10_sq + gender +
-                    (1 + credential_w | country), data = d3)
+                    factor(wave) + income + isei_w + isei_t + isei_b + age10 + age10_sq + gender +
+                    (1 + credential_w | country) + (1 | country:wave), data = d3)
 
-m_h2_ctrl <- lmer(sss ~ credential_w * stratification_c + credential_b +
+m_h2_ctrl <- lmer(sss ~ credential_w * stratification_c + credential_t + credential_b +
                     gini_c + gdp_c + tertiary_c +
-                    factor(wave) + income + isei_w + isei_b + age10 + age10_sq + gender +
-                    (1 + credential_w | country), data = d3)
+                    factor(wave) + income + isei_w + isei_t + isei_b + age10 + age10_sq + gender +
+                    (1 + credential_w | country) + (1 | country:wave), data = d3)
 
-m_h3_ctrl <- lmer(sss ~ credential_w * belief_w * stratification_c + credential_b + belief_b +
+m_h3_ctrl <- lmer(sss ~ credential_w * belief_w * stratification_c + credential_t + credential_b + belief_t + belief_b +
                     gini_c + gdp_c + tertiary_c +
-                    factor(wave) + income + isei_w + isei_b + age10 + age10_sq + gender +
-                    (1 + credential_w | country), data = d3)
+                    factor(wave) + income + isei_w + isei_t + isei_b + age10 + age10_sq + gender +
+                    (1 + credential_w | country) + (1 | country:wave), data = d3)
 
 #' RAW version (credential and belief not centered)
-m_h1_ctrl_raw <- lmer(sss ~ credential * ind_belief + credential_b + belief_b +
+m_h1_ctrl_raw <- lmer(sss ~ credential * ind_belief + credential_t + credential_b + belief_t + belief_b +
                         gini_c + gdp_c + tertiary_c +
-                        factor(wave) + income + isei_w + isei_b + age10 + age10_sq + gender +
-                        (1 + credential | country), data = d3)
+                        factor(wave) + income + isei_w + isei_t + isei_b + age10 + age10_sq + gender +
+                        (1 + credential | country) + (1 | country:wave), data = d3)
 
-m_h2_ctrl_raw <- lmer(sss ~ credential * stratification_c + credential_b +
+m_h2_ctrl_raw <- lmer(sss ~ credential * stratification_c + credential_t + credential_b +
                         gini_c + gdp_c + tertiary_c +
-                        factor(wave) + income + isei_w + isei_b + age10 + age10_sq + gender +
-                        (1 + credential | country), data = d3)
+                        factor(wave) + income + isei_w + isei_t + isei_b + age10 + age10_sq + gender +
+                        (1 + credential | country) + (1 | country:wave), data = d3)
 
-m_h3_ctrl_raw <- lmer(sss ~ credential * ind_belief * stratification_c + credential_b + belief_b +
+m_h3_ctrl_raw <- lmer(sss ~ credential * ind_belief * stratification_c + credential_t + credential_b + belief_t + belief_b +
                         gini_c + gdp_c + tertiary_c +
-                        factor(wave) + income + isei_w + isei_b + age10 + age10_sq + gender +
-                        (1 + credential | country), data = d3)
-
+                        factor(wave) + income + isei_w + isei_t + isei_b + age10 + age10_sq + gender +
+                        (1 + credential | country) + (1 | country:wave), data = d3)
 
 ctrl_rows <- rbind(
-  H1     = summary(m_h1_ctrl)$coefficients["credential_w:belief_w", ],
-  H2     = summary(m_h2_ctrl)$coefficients["credential_w:stratification_c", ],
-  H3     = summary(m_h3_ctrl)$coefficients["credential_w:belief_w:stratification_c", ],
+  H1 = summary(m_h1_ctrl)$coefficients["credential_w:belief_w", ],
+  H2 = summary(m_h2_ctrl)$coefficients["credential_w:stratification_c", ],
+  H3 = summary(m_h3_ctrl)$coefficients["credential_w:belief_w:stratification_c", ],
   H1_raw = summary(m_h1_ctrl_raw)$coefficients["credential:ind_belief", ],
   H2_raw = summary(m_h2_ctrl_raw)$coefficients["credential:stratification_c", ],
   H3_raw = summary(m_h3_ctrl_raw)$coefficients["credential:ind_belief:stratification_c", ])
 ctrl_rows
 write.csv(ctrl_rows, "output/tables/controls_interactions.csv")
 
-isSingular(m_h1_ctrl); isSingular(m_h2_ctrl); isSingular(m_h3_ctrl)
+isSingular(m_h1_ctrl)
+isSingular(m_h2_ctrl) 
+isSingular(m_h3_ctrl)
 
 #' ------------------------------
 #' 13_random_slopes
@@ -693,19 +732,18 @@ isSingular(m_h1_ctrl); isSingular(m_h2_ctrl); isSingular(m_h3_ctrl)
 #' Anthony: add a random slope for belief_w, and one for credential_w x belief_w.
 #' Three versions of the random part are compared for H1 and H3 (stratification is country-level,
 #' so it cannot have a random slope, and H2 stays as it is).
-
-f_h1 <- sss ~ credential_w * belief_w + credential_b + belief_b +
+f_h1 <- sss ~ credential_w * belief_w + credential_t + credential_b + belief_t + belief_b +
   gini_c + gdp_c + tertiary_c +
-  factor(wave) + income + isei_w + isei_b + age10 + age10_sq + gender
+  factor(wave) + income + isei_w + isei_t + isei_b + age10 + age10_sq + gender
 
-f_h3 <- sss ~ credential_w * belief_w * stratification_c + credential_b + belief_b +
+f_h3 <- sss ~ credential_w * belief_w * stratification_c + credential_t + credential_b + belief_t + belief_b +
   gini_c + gdp_c + tertiary_c +
-  factor(wave) + income + isei_w + isei_b + age10 + age10_sq + gender
+  factor(wave) + income + isei_w + isei_t + isei_b + age10 + age10_sq + gender
 
 fit_slopes <- function(fixed, data) {
-  list(cred         = lmer(update(fixed, . ~ . + (1 + credential_w | country)), data = data),
-       cred_bel     = lmer(update(fixed, . ~ . + (1 + credential_w + belief_w | country)), data = data),
-       cred_bel_int = lmer(update(fixed, . ~ . + (1 + credential_w * belief_w | country)), data = data))
+  list(cred = lmer(update(fixed, . ~ . + (1 + credential_w | country) + (1 | country:wave)), data = data),
+       cred_bel = lmer(update(fixed, . ~ . + (1 + credential_w + belief_w | country) + (1 | country:wave)), data = data),
+       cred_bel_int = lmer(update(fixed, . ~ . + (1 + credential_w * belief_w | country) + (1 | country:wave)), data = data))
 } 
 # cred is: (1 + credential_w | country) 
 # cred_bel adds a random slope for belief
@@ -718,19 +756,19 @@ m_h1_ctrl_cred <- m_h1_ctrl            # keep the old versions (credential slope
 m_h3_ctrl_cred <- m_h3_ctrl
 
 #' New main models: random slopes for credential and belief
-m_h1_ctrl <- lmer(sss ~ credential_w * belief_w + credential_b + belief_b +
+m_h1_ctrl <- lmer(sss ~ credential_w * belief_w + credential_t + credential_b + belief_t + belief_b +
                     gini_c + gdp_c + tertiary_c +
-                    factor(wave) + income + isei_w + isei_b + age10 + age10_sq + gender +
-                    (1 + credential_w + belief_w | country), data = d3)
+                    factor(wave) + income + isei_w + isei_t + isei_b + age10 + age10_sq + gender +
+                    (1 + credential_w + belief_w | country) + (1 | country:wave), data = d3)
 
-m_h3_ctrl <- lmer(sss ~ credential_w * belief_w * stratification_c + credential_b + belief_b +
+m_h3_ctrl <- lmer(sss ~ credential_w * belief_w * stratification_c + credential_t + credential_b + belief_t + belief_b +
                     gini_c + gdp_c + tertiary_c +
-                    factor(wave) + income + isei_w + isei_b + age10 + age10_sq + gender +
-                    (1 + credential_w + belief_w | country), data = d3)
+                    factor(wave) + income + isei_w + isei_t + isei_b + age10 + age10_sq + gender +
+                    (1 + credential_w + belief_w | country) + (1 | country:wave), data = d3)
 
 #' Check: these must match the cred_bel versions from the comparison
-summary(m_h1_ctrl)$coefficients["credential_w:belief_w", ]       # estimate about 0.0455, p about 0.0155
-summary(m_h3_ctrl)$coefficients["credential_w:belief_w:stratification_c", ]   # estimate about 0.0090, p about 0.286
+summary(m_h1_ctrl)$coefficients["credential_w:belief_w", ]  # estimate about +0.0444, p about 0.018
+summary(m_h3_ctrl)$coefficients["credential_w:belief_w:stratification_c", ]  # estimate about +0.0079, p about 0.353
 isSingular(m_h1_ctrl)
 isSingular(m_h3_ctrl)
 
@@ -761,8 +799,8 @@ write_csv(slopes_h3, "output/tables/random_slopes_h3.csv")
 #' 14_marginal_effects
 #' ------------------------------
 
-ci_level  <- 0.835    # confidence level of the plotted bands (figures)
-tab_level <- 0.95     # confidence level of the tables
+ci_level  <- 0.835 # confidence level of the plotted bands (figures)
+tab_level <- 0.95  # confidence level of the tables
 
 #' Values where the effect is read
 sd_b   <- sd(d3$belief_w)
@@ -872,7 +910,6 @@ saveRDS(list(m_h1_ctrl = m_h1_ctrl, m_h2_ctrl = m_h2_ctrl, m_h3_ctrl = m_h3_ctrl
              m_h1_ctrl_raw = m_h1_ctrl_raw, m_h2_ctrl_raw = m_h2_ctrl_raw, m_h3_ctrl_raw = m_h3_ctrl_raw),
         "data/processed/models_ctrl.rds")
 
-
 #' ------------------------------
 #' 15_stepwise_regression_table
 #' ------------------------------
@@ -900,18 +937,20 @@ models <- list(M0 = m0, M0b = m0b, M1 = m1, M2 = m2,
 table3 <- coef_table(models)
 
 #' Row order and readable labels
-term_order <- c("(Intercept)", "credential_w", "credential_b", "belief_w", "belief_b",
+term_order <- c("(Intercept)", "credential_w", "credential_t", "credential_b", "belief_w", "belief_t", "belief_b",
                 "stratification_c", "credential_w:belief_w", "credential_w:stratification_c",
                 "belief_w:stratification_c", "credential_w:belief_w:stratification_c",
                 "gini_c", "gdp_c", "tertiary_c", "factor(wave)2019", "income2", "income3",
-                "isei_w", "isei_b", "age10", "age10_sq", "gender")
+                "isei_w", "isei_t", "isei_b", "age10", "age10_sq", "gender")
 stopifnot(all(table3$term %in% term_order))        # fails if a term is missing from the order list
 table3 <- table3 %>% arrange(match(term, term_order))
 
 term_labels <- c("(Intercept)" = "Intercept",
-                 "credential_w" = "Credential (within country)",
+                 "credential_w" = "Credential (within country-year)",
+                 "credential_t" = "Credential (change over time)",
                  "credential_b" = "Credential (country mean)",
-                 "belief_w" = "Meritocratic belief (within country)",
+                 "belief_w" = "Meritocratic belief (within country-year)",
+                 "belief_t" = "Meritocratic belief (change over time)",
                  "belief_b" = "Meritocratic belief (country mean)",
                  "stratification_c" = "Educational stratification",
                  "credential_w:belief_w" = "Credential x belief (H1)",
@@ -921,7 +960,7 @@ term_labels <- c("(Intercept)" = "Intercept",
                  "gini_c" = "Gini (country)", "gdp_c" = "Log GDP per capita (country)",
                  "tertiary_c" = "Tertiary share (country)", "factor(wave)2019" = "Wave 2019",
                  "income2" = "Income: middle", "income3" = "Income: high",
-                 "isei_w" = "ISEI (within country)", "isei_b" = "ISEI (country mean)",
+                 "isei_w" = "ISEI (within country-year)", "isei_t" = "ISEI (change over time)", "isei_b" = "ISEI (country mean)",
                  "age10" = "Age (decades from 50)", "age10_sq" = "Age squared", "gender" = "Female")
 table3$term <- unname(term_labels[table3$term])
 
@@ -983,18 +1022,20 @@ write_csv(loo_h2, "output/tables/loo_h2.csv")
 write_csv(loo_h3, "output/tables/loo_h3.csv")
 
 #' Results
-loo_h1 %>% arrange(desc(p));    range(loo_h1$estimate); sum(loo_h1$p < .05)
-loo_h2 %>% arrange(estimate);   range(loo_h2$estimate); sum(loo_h2$p < .05)
-loo_h3 %>% arrange(p);          range(loo_h3$estimate); sum(loo_h3$p < .05)
-
+loo_h1 %>% arrange(desc(p)); range(loo_h1$estimate); sum(loo_h1$p < .05)
+loo_h2 %>% arrange(estimate); range(loo_h2$estimate); sum(loo_h2$p < .05)
+loo_h3 %>% arrange(p); range(loo_h3$estimate); sum(loo_h3$p < .05)
 
 #' -------------
 #' 17_robustness
 #' -------------
-#' Every check refits the three main models (country controls, credential and belief slopes)
-#' and records the H1, H2, H3 interaction estimates and p-values in one table, `rob`.
+#' Every check refits the three main models (country controls, credential and belief slopes, country-year
+#' intercept) and records the H1, H2, H3 interaction estimates and p-values in one table, `rob`.
+#' The within / time / between decomposition of part 08 is redone on every subsample and for every alternative
+#' measure (helper `parts3`). In the single-wave checks (one wave on its own, 2009-only belief) the time parts are 0
+#' and the country-year intercept coincides with the country intercept, so those terms are dropped from the formula.
 
-#' ---- Helpers (each defined once) ----
+#' Helpers (each defined once)
 
 #' estimate and p of one coefficient
 pick <- function(m, term) {
@@ -1037,19 +1078,30 @@ rob_swap <- function(label, d, map, cr, be = "belief_w") {
           cr = cr, be = be)
 }
 
-#' recompute within/between parts on a subsample (same logic as part 08)
-recenter <- function(d) {
-  d <- d %>% group_by(country) %>%
-    mutate(cred_cmean = mean(credential), bel_cmean = mean(ind_belief), isei_cmean = mean(isei)) %>%
-    ungroup()
-  cm_s <- d %>% distinct(country, cred_cmean, bel_cmean, isei_cmean)
-  d %>% mutate(credential_w = credential - cred_cmean,
-               belief_w     = ind_belief - bel_cmean,
-               isei_w       = isei - isei_cmean,
-               credential_b = cred_cmean - mean(cm_s$cred_cmean),
-               belief_b     = bel_cmean  - mean(cm_s$bel_cmean),
-               isei_b       = isei_cmean - mean(cm_s$isei_cmean))
+#' three-part decomposition of one variable (same logic as part 08): adds <nm>_w (respondent minus country-year
+#' mean), <nm>_t (country-year mean minus country mean) and <nm>_b (country mean, centered on the mean of countries)
+parts3 <- function(d, x, nm) {
+  d <- d %>% group_by(country, wave) %>% mutate(.cy = mean(.data[[x]])) %>% ungroup()
+  cy_s <- d %>% distinct(country, wave, .cy) %>% group_by(country) %>% mutate(.cm = mean(.cy)) %>% ungroup()
+  cm_s <- distinct(cy_s, country, .cm)
+  d <- d %>% left_join(select(cy_s, country, wave, .cm), by = c("country", "wave"))
+  d[[paste0(nm, "_w")]] <- d[[x]] - d$.cy
+  d[[paste0(nm, "_t")]] <- d$.cy - d$.cm
+  d[[paste0(nm, "_b")]] <- d$.cm - mean(cm_s$.cm)
+  select(d, -.cy, -.cm)
 }
+
+#' recompute the parts of credential, belief and ISEI on a subsample
+recenter <- function(d) {
+  d %>% parts3("credential", "credential") %>% parts3("ind_belief", "belief") %>% parts3("isei", "isei")
+}
+
+#' formula edits (applied with swap_vars): single-wave data drop the wave term, the time parts and the
+#' country-year intercept; no_t and no_cy drop only the time parts or only the country-year intercept
+one_wave <- c("factor(wave) + " = "", "credential_t + " = "", "belief_t + " = "", "isei_t + " = "",
+              " + (1 | country:wave)" = "")
+no_t     <- c("credential_t + " = "", "belief_t + " = "", "isei_t + " = "")
+no_cy    <- c(" + (1 | country:wave)" = "")
 
 #' p-values with df = number of countries - 1
 conservative_p <- function(m, term) {
@@ -1067,12 +1119,12 @@ h13_row <- function(label, m1, m3, be) {
              h3_est = b[1], h3_p = b[2], row.names = NULL)
 }
 
-#' ---- Build the datasets for the checks ----
+#' Build the datasets for the checks
 
 d_hp <- d3 %>% filter(!country %in% c("Hungary", "Poland"))
 d_ua <- d3 %>% filter(!country %in% c("USA", "Austria"))
-d_ad <- recenter(d3 %>% filter(age >= 18))                      # adults only, centering redone
-nrow(d3) - nrow(d_ad); n_distinct(d_ad$country)                 # respondents under 18 dropped; countries
+d_ad <- recenter(d3 %>% filter(age >= 18))    # adults only, centering redone
+nrow(d3) - nrow(d_ad); n_distinct(d_ad$country)    # respondents under 18 dropped; countries
 
 #' ISSP weights (plain and capped at 5)
 wts <- issp_raw %>%
@@ -1086,36 +1138,28 @@ summary(d3w$weight); quantile(d3w$weight, c(.01, .5, .99, .999))
 
 #' DEGREE = 5 credential (original coding)
 stopifnot(!anyNA(d3$credential_degree5))
-d5 <- d3 %>% group_by(country) %>% mutate(cred5_cmean = mean(credential_degree5)) %>% ungroup()
-cm5 <- d5 %>% distinct(country, cred5_cmean)
-d5 <- d5 %>% mutate(cred5_w = credential_degree5 - cred5_cmean,
-                    cred5_b = cred5_cmean - mean(cm5$cred5_cmean))
-map5 <- c(credential_w = "cred5_w", credential_b = "cred5_b")
+d5 <- d3 %>% parts3("credential_degree5", "cred5")
+map5 <- c(credential_w = "cred5_w", credential_t = "cred5_t", credential_b = "cred5_b")
 
 #' Years of education (raw and cubed); `ey` was built in part 07
 d_ey <- d3 %>% left_join(ey, by = c("iso", "id", "wave"), relationship = "one-to-one")
-sum(is.na(d_ey$educyrs))                                        # respondents without years of education
+sum(is.na(d_ey$educyrs))         # respondents without years of education
 d_ey <- recenter(d_ey %>% filter(!is.na(educyrs))) %>%
   mutate(yrs = educyrs / 10, yrs3 = (educyrs / 10)^3) %>%
-  group_by(country) %>% mutate(yrs_cm = mean(yrs), yrs3_cm = mean(yrs3)) %>% ungroup()
-cm_e <- d_ey %>% distinct(country, yrs_cm, yrs3_cm)
-d_ey <- d_ey %>% mutate(ey_w  = yrs  - yrs_cm,  ey_b  = yrs_cm  - mean(cm_e$yrs_cm),
-                        ey3_w = yrs3 - yrs3_cm, ey3_b = yrs3_cm - mean(cm_e$yrs3_cm))
+  parts3("yrs", "ey") %>% parts3("yrs3", "ey3")
 nrow(d_ey); n_distinct(d_ey$country)
-map_e  <- c(credential_w = "ey_w",  credential_b = "ey_b")
-map_e3 <- c(credential_w = "ey3_w", credential_b = "ey3_b")
+map_e  <- c(credential_w = "ey_w", credential_t = "ey_t", credential_b = "ey_b")
+map_e3 <- c(credential_w = "ey3_w", credential_t = "ey3_t", credential_b = "ey3_b")
 
 #' ISCO-88 skill-level credential (major groups 1-3 = 1, 4-9 = 0)
 d_is <- d3 %>%
   mutate(cred_isco = case_when(floor(isco88 / 1000) %in% 1:3 ~ 1,
                                floor(isco88 / 1000) %in% 4:9 ~ 0)) %>%
   filter(!is.na(cred_isco))
-nrow(d3) - nrow(d_is)                                           # respondents lost (should be 0)
+nrow(d3) - nrow(d_is)        # respondents lost (should be 0)
 mean(d_is$cred_isco); mean(d_is$credential); cor(d_is$cred_isco, d_is$credential)
-d_is <- recenter(d_is) %>% group_by(country) %>% mutate(isco_cm = mean(cred_isco)) %>% ungroup()
-cm_i <- d_is %>% distinct(country, isco_cm)
-d_is <- d_is %>% mutate(isco_w = cred_isco - isco_cm, isco_b = isco_cm - mean(cm_i$isco_cm))
-map_i <- c(credential_w = "isco_w", credential_b = "isco_b")
+d_is <- recenter(d_is) %>% parts3("cred_isco", "isco")
+map_i <- c(credential_w = "isco_w", credential_t = "isco_t", credential_b = "isco_b")
 
 #' Two-item belief (hard work + ambition), 2009 only
 amb <- issp_raw %>%
@@ -1123,36 +1167,29 @@ amb <- issp_raw %>%
             id = caseid, wave = year, v4 = v4) %>%
   zap_labels()
 d09 <- d3 %>% left_join(amb, by = c("iso", "id", "wave"), relationship = "one-to-one") %>%
-  filter(wave == 2009, v4 > 0) %>%                              # valid ambition answers only
+  filter(wave == 2009, v4 > 0) %>%   # valid ambition answers only
   mutate(ambition = 6 - v4, belief2 = (ind_belief + ambition) / 2)
 nrow(d09); n_distinct(d09$country); cor(d09$ind_belief, d09$ambition)
-d09 <- recenter(d09) %>%
-  group_by(country) %>% mutate(b1_cm = mean(ind_belief), b2_cm = mean(belief2)) %>% ungroup()
-cm_9 <- d09 %>% distinct(country, b1_cm, b2_cm)
-d09 <- d09 %>% mutate(b1_w = ind_belief - b1_cm, b1_b = b1_cm - mean(cm_9$b1_cm),
-                      b2_w = belief2 - b2_cm,    b2_b = b2_cm - mean(cm_9$b2_cm),
-                      b1_wz = b1_w / sd(b1_w),   b2_wz = b2_w / sd(b2_w))     # per SD
-map1 <- c(belief_w = "b1_wz", belief_b = "b1_b", "factor(wave) + " = "")      # one wave: no wave term
-map2 <- c(belief_w = "b2_wz", belief_b = "b2_b", "factor(wave) + " = "")
+d09 <- recenter(d09) %>% parts3("ind_belief", "b1") %>% parts3("belief2", "b2")   # one wave: time part is 0
+d09 <- d09 %>% mutate(b1_wz = b1_w / sd(b1_w), b2_wz = b2_w / sd(b2_w))   # per SD
+map1 <- c(belief_w = "b1_wz", belief_b = "b1_b", one_wave)    # one wave: no wave term, time parts or country-year intercept
+map2 <- c(belief_w = "b2_wz", belief_b = "b2_b", one_wave)
 
-#' ---- Run the checks and collect them in one table ----
-
-#' each wave on its own (d3 has 2009 and 2019 only, so the wave term is dropped)
+#' each wave on its own (one wave: no wave term, no time parts, no country-year intercept)
 rob_wave <- bind_rows(lapply(sort(unique(d3$wave)), function(wv) {
   dw <- filter(d3, wave == wv)
   rob_row(paste("Wave", wv, "only"),
-          update(m_h1_ctrl, . ~ . - factor(wave), data = dw),
-          update(m_h2_ctrl, . ~ . - factor(wave), data = dw),
-          update(m_h3_ctrl, . ~ . - factor(wave), data = dw))
+          lmer(swap_vars(m_h1_ctrl, one_wave), data = dw),
+          lmer(swap_vars(m_h2_ctrl, one_wave), data = dw),
+          lmer(swap_vars(m_h3_ctrl, one_wave), data = dw))
 }))
-
 #' conservative p-values (df = number of countries - 1), computed from the main models
 cons <- rbind(H1 = conservative_p(m_h1_ctrl, "credential_w:belief_w"),
               H2 = conservative_p(m_h2_ctrl, "credential_w:stratification_c"),
               H3 = conservative_p(m_h3_ctrl, "credential_w:belief_w:stratification_c"))
 
-rob_cons <- data.frame(check  = paste0("Conservative df (", cons["H1", "df"], ")"),
-                       n      = nobs(m_h1_ctrl),
+rob_cons <- data.frame(check = paste0("Conservative df (", cons["H1", "df"], ")"),
+                       n = nobs(m_h1_ctrl),
                        h1_est = cons["H1", "estimate"], h1_p = cons["H1", "p_cons"],
                        h2_est = cons["H2", "estimate"], h2_p = cons["H2", "p_cons"],
                        h3_est = cons["H3", "estimate"], h3_p = cons["H3", "p_cons"])
@@ -1165,17 +1202,18 @@ rob <- bind_rows(
   rob_data("Adults only (18+)", d_ad),
   #' controls and random part
   rob_row("Without income and ISEI",
-          update(m_h1_ctrl, . ~ . - income - isei_w - isei_b),
-          update(m_h2_ctrl, . ~ . - income - isei_w - isei_b),
-          update(m_h3_ctrl, . ~ . - income - isei_w - isei_b)),
-  rob_row("Country-wave random intercept",
-          update(m_h1_ctrl, . ~ . + (1 | country:wave), control = lmerControl(optimizer = "bobyqa", optCtrl = list(maxfun = 2e5))),
-          update(m_h2_ctrl, . ~ . + (1 | country:wave), control = lmerControl(optimizer = "bobyqa", optCtrl = list(maxfun = 2e5))),
-          update(m_h3_ctrl, . ~ . + (1 | country:wave), control = lmerControl(optimizer = "bobyqa", optCtrl = list(maxfun = 2e5)))),
-  #' centering
-  rob_swap("Country-wave centering", d3,
-           c(credential_w = "credential_w_cw", belief_w = "belief_w_cw"),
-           cr = "credential_w_cw", be = "belief_w_cw"),
+          update(m_h1_ctrl, . ~ . - income - isei_w - isei_t - isei_b),
+          update(m_h2_ctrl, . ~ . - income - isei_w - isei_t - isei_b),
+          update(m_h3_ctrl, . ~ . - income - isei_w - isei_t - isei_b)),
+  #' what the two new ingredients of the main specification contribute (each removed on its own)
+  rob_row("No country-year intercept",
+          lmer(swap_vars(m_h1_ctrl, no_cy), data = d3),
+          lmer(swap_vars(m_h2_ctrl, no_cy), data = d3),
+          lmer(swap_vars(m_h3_ctrl, no_cy), data = d3)),
+  rob_row("No time parts (credential_t, belief_t, isei_t)",
+          lmer(swap_vars(m_h1_ctrl, no_t), data = d3),
+          lmer(swap_vars(m_h2_ctrl, no_t), data = d3),
+          lmer(swap_vars(m_h3_ctrl, no_t), data = d3)),
   #' inference
   rob_cons,
   rob_row("Weighted",
@@ -1190,8 +1228,8 @@ rob <- bind_rows(
   rob_swap("DEGREE = 5 credential", d5, map5, cr = "cred5_w"),
   rob_data("Main credential, years-of-education sample", d_ey),
   rob_swap("Years of education (per 10 years)", d_ey, map_e,  cr = "ey_w"),
-  rob_swap("Years of education, cubed",        d_ey, map_e3, cr = "ey3_w"),
-  rob_swap("ISCO-88 skill-level credential",   d_is, map_i,  cr = "isco_w"),
+  rob_swap("Years of education, cubed", d_ey, map_e3, cr = "ey3_w"),
+  rob_swap("ISCO-88 skill-level credential", d_is, map_i,  cr = "isco_w"),
   #' belief measures (2009 only, belief per SD)
   h13_row("One-item belief, 2009 (per SD)",
           lmer(swap_vars(m_h1_ctrl, map1), data = d09),
@@ -1204,8 +1242,7 @@ rob <- bind_rows(
 rob
 write.csv(rob, "output/tables/robustness.csv", row.names = FALSE)
 
-#' ---- Checks that do not go into the table ----
-
+#' Checks that do not go into the table 
 #' Formal test of wave differences (the three-way row is the 2019 minus 2009 change)
 m_h1_wave <- update(m_h1_ctrl, . ~ . + credential_w:factor(wave) + belief_w:factor(wave) +
                       credential_w:belief_w:factor(wave))
@@ -1230,7 +1267,7 @@ e2_q <- emtrends(m_h2_ctrl, ~ stratification_c, var = "credential_w",
                  at = list(stratification_c = c(lo25, hi75)))
 h2_q <- confint(e2_q, level = tab_level)
 h2_q
-contrast(e2_q, "revpairwise")                # high minus low
+contrast(e2_q, "revpairwise")  # high minus low
 
 e3_q <- emtrends(m_h3_ctrl, ~ belief_w * stratification_c, var = "credential_w",
                  at = list(belief_w = as.numeric(b_lim), stratification_c = c(lo25, hi75)))
@@ -1271,4 +1308,5 @@ write.csv(data.frame(variable = names(vif_manual), vif = round(vif_manual, 2)),
 write.csv(data.frame(model = c("H1", "H2", "H3"),
                      singular = c(isSingular(m_h1_ctrl), isSingular(m_h2_ctrl), isSingular(m_h3_ctrl))),
           "output/tables/singular_fit_check.csv", row.names = FALSE)
+
 
