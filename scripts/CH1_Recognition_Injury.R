@@ -864,7 +864,7 @@ h1 <- as.data.frame(
 ggplot(h1, aes(belief_w, credential_w.trend)) +
   geom_ribbon(aes(ymin = asymp.LCL, ymax = asymp.UCL), alpha = 0.2) +
   geom_line() +
-  labs(x = "Meritocratic belief (within country, centered)",
+  labs(x = "Meritocratic belief (within country-year, centered)",
        y = "Credential gap in SSS",
        caption = paste0("Shaded band: ", ci_level * 100, "% CI")) +
   coord_cartesian(ylim = c(0.2, 0.9)) +
@@ -898,7 +898,7 @@ ggplot(h3, aes(belief_w, credential_w.trend)) +
   geom_ribbon(aes(ymin = asymp.LCL, ymax = asymp.UCL), alpha = 0.2) +
   geom_line() +
   facet_wrap(~ stratification) +
-  labs(x = "Meritocratic belief (within country, centered)",
+  labs(x = "Meritocratic belief (within country-year, centered)",
        y = "Credential gap in SSS",
        caption = paste0("Shaded band: ", ci_level * 100, "% CI")) +
   coord_cartesian(ylim = c(0.2, 0.9)) +
