@@ -804,13 +804,21 @@ tab_level <- 0.95  # confidence level of the tables
 
 #' Values where the effect is read
 sd_b   <- sd(d3$belief_w)
-b_lim  <- quantile(d3$belief_w, c(0.05, 0.95))               # plot only the 5th-95th percentile of belief
+b_lim  <- quantile(d3$belief_w, c(0.05, 0.95))  # plot only the 5th-95th percentile of belief
 b_grid <- seq(b_lim[1], b_lim[2], length.out = 17)
-s_grid <- seq(min(d3$stratification_c), max(d3$stratification_c), length.out = 20)
 
-cm_strat <- d3 %>% distinct(country, stratification_c)       # one value per country
-lo <- quantile(cm_strat$stratification_c, 0.10)              # 10th percentile country
-hi <- quantile(cm_strat$stratification_c, 0.90)              # 90th percentile country
+cm_strat <- d3 %>% distinct(country, stratification_c) # one value per country
+lo <- quantile(cm_strat$stratification_c, 0.10) # 10th percentile country
+hi <- quantile(cm_strat$stratification_c, 0.90) # 90th percentile country
+s_grid <- seq(lo, hi, length.out = 20) # stratification is plotted from the 10th to the 90th percentile country
+
+#' Interaction p-values (Satterthwaite) for the figure notes: the test of each hypothesis
+p_int <- c(H1 = summary(m_h1_ctrl)$coefficients["credential_w:belief_w", "Pr(>|t|)"],
+           H2 = summary(m_h2_ctrl)$coefficients["credential_w:stratification_c", "Pr(>|t|)"],
+           H3 = summary(m_h3_ctrl)$coefficients["credential_w:belief_w:stratification_c", "Pr(>|t|)"])
+fig_note <- function(h, label = h, extra = "") {
+  paste0("Shaded band: ", ci_level * 100, "% CI. Interaction test (", label, "): p = ", sprintf("%.3f", p_int[[h]]), extra)
+}
 
 #' ---- TABLES (95% intervals) ----
 
@@ -836,10 +844,10 @@ h1_all$ci_level <- tab_level
 h1_all
 write_csv(h1_all, "output/tables/h1_marginal_effects.csv")
 
-#' H2: credential gap at the lowest, average and highest stratification
+#' H2: credential gap at the 10th percentile country, the average country and the 90th percentile country
 h2_table <- as.data.frame(
   confint(emtrends(m_h2_ctrl, ~ stratification_c, var = "credential_w",
-                   at = list(stratification_c = c(min(d3$stratification_c), 0, max(d3$stratification_c)))),
+                   at = list(stratification_c = c(lo, 0, hi))),
           level = tab_level))
 h2_table$ci_level <- tab_level
 h2_table
@@ -854,7 +862,7 @@ h3_table$ci_level <- tab_level
 h3_table
 write_csv(h3_table, "output/tables/h3_marginal_effects.csv")
 
-#' ---- FIGURES (83.5% bands, same vertical range in all three) ----
+#' ---- FIGURES (95% bands, same vertical range in all three) ----
 
 #' Figure 1: H1
 h1 <- as.data.frame(
@@ -866,12 +874,12 @@ ggplot(h1, aes(belief_w, credential_w.trend)) +
   geom_line() +
   labs(x = "Meritocratic belief (within country-year, centered)",
        y = "Credential gap in SSS",
-       caption = paste0("Shaded band: ", ci_level * 100, "% CI")) +
+       caption = fig_note("H1")) +
   coord_cartesian(ylim = c(0.2, 0.9)) +
   theme_minimal()
 ggsave("output/figures/fig1_h1_marginal.png", width = 6, height = 4, dpi = 300)
 
-#' Figure 2: H2
+#' Figure 2: H2 (10th to 90th percentile country)
 h2 <- as.data.frame(
   confint(emtrends(m_h2_ctrl, ~ stratification_c, var = "credential_w",
                    at = list(stratification_c = s_grid)), level = ci_level))
@@ -881,7 +889,7 @@ ggplot(h2, aes(stratification_c, credential_w.trend)) +
   geom_line() +
   labs(x = "Educational stratification (centered)",
        y = "Credential gap in SSS",
-       caption = paste0("Shaded band: ", ci_level * 100, "% CI")) +
+       caption = fig_note("H2", extra = ". Range: 10th to 90th percentile country.")) +
   coord_cartesian(ylim = c(0.2, 0.9)) +
   theme_minimal()
 ggsave("output/figures/fig2_h2_marginal.png", width = 6, height = 4, dpi = 300)
@@ -900,7 +908,7 @@ ggplot(h3, aes(belief_w, credential_w.trend)) +
   facet_wrap(~ stratification) +
   labs(x = "Meritocratic belief (within country-year, centered)",
        y = "Credential gap in SSS",
-       caption = paste0("Shaded band: ", ci_level * 100, "% CI")) +
+       caption = fig_note("H3", label = "H3, three-way")) +
   coord_cartesian(ylim = c(0.2, 0.9)) +
   theme_minimal()
 ggsave("output/figures/fig3_h3_marginal.png", width = 8, height = 4, dpi = 300)
@@ -913,8 +921,21 @@ saveRDS(list(m_h1_ctrl = m_h1_ctrl, m_h2_ctrl = m_h2_ctrl, m_h3_ctrl = m_h3_ctrl
 #' ------------------------------
 #' 15_stepwise_regression_table
 #' ------------------------------
-#' Columns: M0 null, M0b + country-wave level, M1 basic, M2 individual controls,
-#'          H1, H2, H3 = interaction models with country controls (the main models)
+#' Table 3, one stepwise table with six columns (all control variables shown):
+#'   Null (country)       random intercept for country
+#'   Null (country-year)  adds the country-year intercept
+#'   Basic                credential (within, time, between) and wave
+#'   Individual           + income, ISEI, age, gender
+#'   Standard             + belief, stratification and the country controls (all main effects, no interactions)
+#'   Extended             + the three interactions H1, H2, H3 (all lower-order terms included) = the main H3 model
+#' Standard and Extended have the same random part (credential and belief slopes by country, country-year intercept),
+#' so the step from Standard to Extended is the interaction terms only.
+
+m_std <- lmer(sss ~ credential_w + belief_w + stratification_c + credential_t + credential_b + belief_t + belief_b +
+                gini_c + gdp_c + tertiary_c +
+                factor(wave) + income + isei_w + isei_t + isei_b + age10 + age10_sq + gender +
+                (1 + credential_w + belief_w | country) + (1 | country:wave), data = d3)
+isSingular(m_std)  # FALSE expected
 
 coef_table <- function(models) {
   one <- function(nm) {
@@ -931,19 +952,12 @@ coef_table <- function(models) {
     pivot_wider(names_from = model, values_from = cell)
 }
 
-models <- list(M0 = m0, M0b = m0b, M1 = m1, M2 = m2,
-               H1 = m_h1_ctrl, H2 = m_h2_ctrl, H3 = m_h3_ctrl)
-
-table3 <- coef_table(models)
-
 #' Row order and readable labels
 term_order <- c("(Intercept)", "credential_w", "credential_t", "credential_b", "belief_w", "belief_t", "belief_b",
                 "stratification_c", "credential_w:belief_w", "credential_w:stratification_c",
                 "belief_w:stratification_c", "credential_w:belief_w:stratification_c",
                 "gini_c", "gdp_c", "tertiary_c", "factor(wave)2019", "income2", "income3",
                 "isei_w", "isei_t", "isei_b", "age10", "age10_sq", "gender")
-stopifnot(all(table3$term %in% term_order))        # fails if a term is missing from the order list
-table3 <- table3 %>% arrange(match(term, term_order))
 
 term_labels <- c("(Intercept)" = "Intercept",
                  "credential_w" = "Credential (within country-year)",
@@ -962,7 +976,6 @@ term_labels <- c("(Intercept)" = "Intercept",
                  "income2" = "Income: middle", "income3" = "Income: high",
                  "isei_w" = "ISEI (within country-year)", "isei_t" = "ISEI (change over time)", "isei_b" = "ISEI (country mean)",
                  "age10" = "Age (decades from 50)", "age10_sq" = "Age squared", "gender" = "Female")
-table3$term <- unname(term_labels[table3$term])
 
 #' Bottom rows: random effects and model information
 get_sd <- function(m, grp, var) {
@@ -971,27 +984,48 @@ get_sd <- function(m, grp, var) {
   if (length(x) == 0) NA else x
 }
 fmt <- function(x) ifelse(is.na(x), "", sprintf("%.3f", x))
-
-bottom <- data.frame(term = c("SD country intercept", "SD credential slope", "SD belief slope",
-                              "SD country-wave intercept", "SD residual",
-                              "Observations", "Countries", "AIC"),
-                     stringsAsFactors = FALSE)
-for (nm in names(models)) {
-  m <- models[[nm]]
-  bottom[[nm]] <- c(fmt(get_sd(m, "country", "(Intercept)")),
-                    fmt(get_sd(m, "country", "credential_w")),
-                    fmt(get_sd(m, "country", "belief_w")),
-                    fmt(get_sd(m, "country:wave", "(Intercept)")),
-                    fmt(sigma(m)),
-                    as.character(nobs(m)),
-                    as.character(ngrps(m)[["country"]]),
-                    as.character(round(AIC(m))))
+n_cy <- function(m) {
+  g <- ngrps(m)
+  if ("country:wave" %in% names(g)) as.character(g[["country:wave"]]) else ""
 }
 
-table3_full <- rbind(table3, bottom)
-table3_full[is.na(table3_full)] <- ""
+#' Coefficients + bottom rows for any list of models 
+build_table <- function(models) {
+  tab <- coef_table(models)
+  stopifnot(all(tab$term %in% term_order))      
+  tab <- tab %>% arrange(match(term, term_order))
+  tab$term <- unname(term_labels[tab$term])
+  
+  bottom <- data.frame(term = c("SD country intercept", "SD credential slope", "SD belief slope",
+                                "SD country-year intercept", "SD residual",
+                                "Observations", "Countries", "Country-years"),
+                       stringsAsFactors = FALSE)
+  for (nm in names(models)) {
+    m <- models[[nm]]
+    bottom[[nm]] <- c(fmt(get_sd(m, "country", "(Intercept)")),
+                      fmt(get_sd(m, "country", "credential_w")),
+                      fmt(get_sd(m, "country", "belief_w")),
+                      fmt(get_sd(m, "country:wave", "(Intercept)")),
+                      fmt(sigma(m)),
+                      as.character(nobs(m)),
+                      as.character(ngrps(m)[["country"]]),
+                      n_cy(m))
+  }
+  out <- rbind(tab, bottom)
+  out[is.na(out)] <- ""
+  out
+}
+
+models <- list("Null (country)" = m0, "Null (country-year)" = m0b, "Basic" = m1, "Individual" = m2,
+               "Standard" = m_std, "Extended" = m_h3_ctrl)
+
+table3_full <- build_table(models)
 table3_full
 write.csv(table3_full, "output/tables/table3_regression.csv", row.names = FALSE)
+
+#' Appendix: the three single-hypothesis models (one interaction each, country controls, as in the earlier Table 3)
+table_h_appendix <- build_table(list(H1 = m_h1_ctrl, H2 = m_h2_ctrl, H3 = m_h3_ctrl))
+write.csv(table_h_appendix, "output/tables/table_h1_h2_h3_appendix.csv", row.names = FALSE)
 
 #' Appendix: same three interaction models with raw (uncentered) credential and belief
 models_raw <- list(H1_raw = m_h1_ctrl_raw, H2_raw = m_h2_ctrl_raw, H3_raw = m_h3_ctrl_raw)
@@ -1002,7 +1036,6 @@ write.csv(table_raw, "output/tables/table_raw_appendix.csv", row.names = FALSE)
 #' ------------------------
 #' 16_leave_one_country_out
 #' ------------------------
-#' (uses the main models from part 13)
 
 countries <- sort(unique(as.character(d3$country)))
 
@@ -1022,9 +1055,31 @@ write_csv(loo_h2, "output/tables/loo_h2.csv")
 write_csv(loo_h3, "output/tables/loo_h3.csv")
 
 #' Results
-loo_h1 %>% arrange(desc(p)); range(loo_h1$estimate); sum(loo_h1$p < .05)
-loo_h2 %>% arrange(estimate); range(loo_h2$estimate); sum(loo_h2$p < .05)
-loo_h3 %>% arrange(p); range(loo_h3$estimate); sum(loo_h3$p < .05)
+loo_h1 %>% arrange(desc(p));    range(loo_h1$estimate); sum(loo_h1$p < .05)
+loo_h2 %>% arrange(estimate);   range(loo_h2$estimate); sum(loo_h2$p < .05)
+loo_h3 %>% arrange(p);          range(loo_h3$estimate); sum(loo_h3$p < .05)
+
+#' Figure 4: leave-one-country-out estimates (jackknife) for H1, H2, H3
+full_est <- data.frame(hypothesis = c("H1", "H2", "H3"),
+                       estimate = c(fixef(m_h1_ctrl)[["credential_w:belief_w"]],
+                                    fixef(m_h2_ctrl)[["credential_w:stratification_c"]],
+                                    fixef(m_h3_ctrl)[["credential_w:belief_w:stratification_c"]]))
+
+loo_all <- bind_rows(H1 = loo_h1, H2 = loo_h2, H3 = loo_h3, .id = "hypothesis") %>%
+  mutate(significance = ifelse(p < .05, "p < .05", "p >= .05"),
+         dropped = factor(dropped, levels = rev(countries)))
+
+ggplot(loo_all, aes(estimate, dropped, colour = significance)) +
+  geom_vline(data = full_est, aes(xintercept = estimate), linetype = "dashed") +
+  geom_point() +
+  facet_wrap(~ hypothesis, scales = "free_x") +
+  scale_colour_manual(values = c("p < .05" = "black", "p >= .05" = "grey60"), name = NULL) +
+  labs(x = "Interaction estimate with one country left out", y = NULL,
+       caption = "Dashed line: estimate with all 26 countries") +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+ggsave("output/figures/fig4_leave_one_out.png", width = 9, height = 6, dpi = 300)
+
 
 #' -------------
 #' 17_robustness
