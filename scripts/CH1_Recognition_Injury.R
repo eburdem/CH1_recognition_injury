@@ -799,7 +799,7 @@ write_csv(slopes_h3, "output/tables/random_slopes_h3.csv")
 #' 14_marginal_effects
 #' ------------------------------
 
-ci_level  <- 0.835 # confidence level of the plotted bands (figures)
+ci_level  <- 0.95 # confidence level of the plotted bands (figures)
 tab_level <- 0.95  # confidence level of the tables
 
 #' Values where the effect is read
